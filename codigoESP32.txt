@@ -1,0 +1,107 @@
+#include <ESP32Servo.h>
+#include <WiFi.h>
+#include <WebServer.h>
+
+const char* ssid = "Redmi14";
+const char* password = "casgut11";
+
+WebServer server(80);
+
+const int PIN_ECHO = 18;
+const int PIN_TRIGGER = 19;
+const int PIN_LED = 23;
+const int PIN_LDR = 34;
+const int PIN_BOTAO = 5;
+const int PIN_SERVO = 22;
+
+Servo meuServo;
+const int LIMIAR_LDR = 2000;
+const int DISTANCIA_DETECCAO = 20;
+
+bool portaoAberto = false;
+int ultimoEstadoBotao = HIGH;
+float distanciaAtual = 150.0; // Armazena a leitura para o JSON
+
+// Rota de controle remoto (App -> ESP32)
+void handleControlarPortao() {
+  portaoAberto = !portaoAberto;
+  if (portaoAberto) meuServo.write(90);
+  else meuServo.write(0);
+  
+  server.send(200, "text/plain", portaoAberto ? "ABERTO" : "FECHADO");
+}
+
+// NOVA ROTA: Envia os dados do sensor em tempo real (App <- ESP32)
+void handleObterStatus() {
+  // Cria uma String no formato JSON estruturado
+  String json = "{";
+  json += "\"portaoAberto\":" + String(portaoAberto ? "true" : "false") + ",";
+  json += "\"distancia\":" + String(distanciaAtual);
+  json += "}";
+  
+  server.send(200, "application/json", json);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_TRIGGER, OUTPUT);
+  pinMode(PIN_ECHO, INPUT);
+  pinMode(PIN_LED, OUTPUT);
+  pinMode(PIN_BOTAO, INPUT_PULLUP);
+
+  ESP32PWM::allocateTimer(0);
+  meuServo.setPeriodHertz(50);
+  meuServo.attach(PIN_SERVO, 500, 2400);
+  meuServo.write(0);
+
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nConectado!");
+  Serial.print("IP do ESP32: ");
+  Serial.println(WiFi.localIP());
+
+  // Rotas do Servidor
+  server.on("/comando-portao", HTTP_POST, handleControlarPortao);
+  server.on("/status", HTTP_GET, handleObterStatus); // Registra a nova rota
+  
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+
+  // 1. Lógica do LDR
+  int leituraLDR = analogRead(PIN_LDR);
+  if (leituraLDR < LIMIAR_LDR) digitalWrite(PIN_LED, HIGH);
+  else digitalWrite(PIN_LED, LOW);
+
+  // 2. Lógica do Ultrassônico (Atualizando a variável global)
+  long duracao;
+  digitalWrite(PIN_TRIGGER, LOW);
+  delayMicroseconds(2);
+  digitalWrite(PIN_TRIGGER, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(PIN_TRIGGER, LOW);
+  duracao = pulseIn(PIN_ECHO, HIGH);
+  distanciaAtual = duracao * 0.034 / 2;
+
+  // 3. Lógica do Botão Físico (Muda o estado local e reposiciona o servo)
+  int estadoBotao = digitalRead(PIN_BOTAO);
+  if (estadoBotao == LOW && ultimoEstadoBotao == HIGH) {
+    delay(50); // Debounce
+    portaoAberto = !portaoAberto;
+    if (portaoAberto) {
+      meuServo.write(90);
+      Serial.println("Portao Aberto via Botao Fisico");
+    } else {
+      meuServo.write(0);
+      Serial.println("Portao Fechado via Botao Fisico");
+    }
+  }
+  ultimoEstadoBotao = estadoBotao;
+  
+  delay(100); // Pequena folga no processamento
+}
